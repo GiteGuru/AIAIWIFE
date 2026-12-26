@@ -22,10 +22,14 @@ namespace AIAIWIFE.Desktop
         public RectInt MonitorArea { get; private set; }
         public RectInt WorkArea { get; private set; }
         public int FloorY => WorkArea.yMax;
-        public bool IsHolding { get; private set; }
+        private DesktopAvatarDrag drag;
+        public bool IsHolding => drag?.IsHolding == true;
 
         public event Action<Vector2Int> GrabStarted;
         public event Action<Vector2Int, bool> GrabEnded;
+        public event Action<Vector3, DesktopWindowEdge?> AvatarDropped;
+
+        public void SetAvatarSupport(Transform support) => drag?.SetSupport(support);
 
         public bool TryGetPointOnPlane(Vector2Int desktopPixel, Plane plane, out Vector3 position)
         {
@@ -87,6 +91,7 @@ namespace AIAIWIFE.Desktop
                 yield break;
             }
 
+            drag = new DesktopAvatarDrag(avatarHitZones.transform, avatarAnimator);
             ApplyNonActivatingStyle(playerWindow);
             pluginAttached = UniWindowControllerNative.AttachTransparentWindow(playerWindow);
             if (!pluginAttached)
@@ -143,8 +148,8 @@ namespace AIAIWIFE.Desktop
             {
                 if (item.Type == WindowsDesktopPointer.EventType.Pressed)
                 {
-                    if (!IsHolding && HitAvatar(item.Position))
-                        BeginGrab(item.Position);
+                    if (!IsHolding && TryHitAvatar(item.Position, out var hit))
+                        drag.Press(item.Position, hit, overlayCamera.transform.forward);
                 }
                 else
                 {
@@ -154,10 +159,15 @@ namespace AIAIWIFE.Desktop
             }
 
             // The overlay stays unfocused; Windows may deliver button-up to a different window.
-            if (IsHolding && !WindowsDesktopPointer.PrimaryButtonIsDown())
-                EndGrab(cursor, false, "physical button released");
+            if (IsHolding)
+            {
+                if (WindowsDesktopPointer.PrimaryButtonIsDown())
+                    MoveGrab(cursor);
+                else
+                    EndGrab(cursor, false, "physical button released");
+            }
 
-            SetClickThrough(!IsHolding && !HitAvatar(cursor));
+            SetClickThrough(!IsHolding && !TryHitAvatar(cursor, out _));
         }
 
         private void SetClickThrough(bool enabled)
@@ -170,21 +180,20 @@ namespace AIAIWIFE.Desktop
                 Debug.Log($"Desktop pointer pass-through: {enabled} at {lastCursor}.");
         }
 
-        private bool HitAvatar(Vector2Int pixel) => ClientArea.Contains(pixel)
-            && TryGetRay(pixel, out var ray) && avatarHitZones.Hit(ray, overlayCamera.farClipPlane);
-
-        private void BeginGrab(Vector2Int position)
+        private bool TryHitAvatar(Vector2Int pixel, out Vector3 hit)
         {
-            IsHolding = true;
-            if (avatarAnimator != null)
-            {
-                int face = avatarAnimator.GetLayerIndex("Face");
-                if (face >= 0 && avatarAnimator.HasState(face, Blink))
-                    avatarAnimator.Play(Blink, face, 0f);
-            }
+            hit = default;
+            return ClientArea.Contains(pixel) && TryGetRay(pixel, out var ray)
+                && avatarHitZones.TryGetHit(ray, overlayCamera.farClipPlane, out hit);
+        }
+
+        private void MoveGrab(Vector2Int position)
+        {
+            if (!TryGetRay(position, out var ray) || !drag.Move(position, ray, overlayCamera))
+                return;
 
             if (diagnostics)
-                Debug.Log($"Desktop grab started at {position}.");
+                Debug.Log($"Desktop drag started at {position}.");
             GrabStarted?.Invoke(position);
         }
 
@@ -192,10 +201,39 @@ namespace AIAIWIFE.Desktop
         {
             if (!IsHolding)
                 return;
-            IsHolding = false;
+            if (!cancelled)
+                MoveGrab(position);
+
+            bool wasDragging = drag.IsDragging;
+            Vector3 avatarPosition = drag.Position;
+            drag.End();
             if (diagnostics)
-                Debug.Log($"Desktop grab ended at {position}: {reason}.");
-            GrabEnded?.Invoke(position, cancelled);
+                Debug.Log($"Desktop grab ended at {position}: {reason}; dragged={wasDragging}; avatar={avatarPosition}.");
+
+            if (wasDragging)
+            {
+                if (!cancelled)
+                {
+                    Vector3 feet = overlayCamera.WorldToViewportPoint(avatarPosition);
+                    var desktopFeet = new Vector2Int(
+                        ClientArea.xMin + Mathf.Min(ClientArea.width - 1, Mathf.FloorToInt(feet.x * ClientArea.width)),
+                        ClientArea.yMin + Mathf.Min(ClientArea.height - 1, Mathf.FloorToInt((1f - feet.y) * ClientArea.height)));
+                    AvatarDropped?.Invoke(avatarPosition, WindowsDesktopEdges.FindTopEdge(playerWindow, desktopFeet, WorkArea));
+                }
+                GrabEnded?.Invoke(position, cancelled);
+            }
+            else if (!cancelled && avatarAnimator != null)
+            {
+                int face = avatarAnimator.GetLayerIndex("Face");
+                if (face >= 0 && avatarAnimator.HasState(face, Blink))
+                    avatarAnimator.Play(Blink, face, 0f);
+            }
+        }
+
+        private void OnDisable()
+        {
+            EndGrab(lastCursor, true, "overlay disabled");
+            SetClickThrough(true);
         }
 
         private void OnDestroy()
