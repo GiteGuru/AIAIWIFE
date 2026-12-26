@@ -10,7 +10,7 @@ namespace AIAIWIFE.Desktop
 {
     public static class DesktopOverlayBuild
     {
-        public const string ScenePath = "Assets/Scenes/Desktop Overlay.unity";
+        public const string ScenePath = "Assets/Scenes/Desktop/Desktop Overlay.unity";
         public const string ExecutablePath = "Builds/DesktopOverlay/AIAIWIFE.exe";
         private const string PlayerPath = "Builds/DesktopOverlay/AIAIWIFE.Player.exe";
         private const string LauncherSource = "Tools/DesktopOverlay/Launcher.cs";
